@@ -3,7 +3,8 @@ const app = express()
 const wellsFargoCertificate = 3511
 const institutionFields = 'NAME,CERT,ESTYMD,ENDEFYMD,ACTIVE'
 const bankNameLookupLimit = 10
-const { answerBankQuestion, limitQuestions, questionError } = require('./bank-questions')
+const { answerBankQuestion, limitQuestions, planBankQuestion, questionError, scopeMessage } = require('./bank-questions')
+const { searchBankWeb } = require('./bank-web-sources')
 
 function isValidDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
@@ -31,14 +32,21 @@ async function queryFdic(endpoint, filters, fields, limit = 1, offset = 0) {
   return { ...await response.json(), sourceUrl: url.href }
 }
 
-async function collectFdicRecords(endpoint, filters, fields, includeSnapshot = () => true) {
+async function collectFdicRecords(endpoint, filters, fields, includeSnapshot = () => true, pageLimit = Infinity) {
   const records = []
   const pageSize = 1000
   let sourceUrl
   let snapshotDate
   let total
+  let pages = 0
   do {
+    if (pages >= pageLimit) {
+      const error = new Error('FDIC page limit exceeded for a question')
+      error.status = 422
+      throw error
+    }
     const result = await queryFdic(endpoint, filters, fields, pageSize, records.length)
+    pages += 1
     sourceUrl ??= result.sourceUrl
     const indexDate = result.meta.index?.createTimestamp
     if (records.length && indexDate?.slice(0, 10) !== snapshotDate) {
@@ -163,27 +171,12 @@ function filterError({ bankName = '', state, startDate, endDate }) {
   }
 }
 
-async function searchBank({ bankName = '', state, startDate, endDate }) {
-  const match = await resolveBank(bankName)
-  if (match.error) return match
-
-  const activity = await findBankActivity(match.certificate, state, startDate, endDate)
-  if (!activity) return { institutions: [], total: 0 }
-
-  const bank = match.bank ?? (await findFdicEvidence(
-    'institutions', ['CERT:' + match.certificate], institutionFields,
-  )).record
-  if (!bank) throw new Error('FDIC did not return the matched institution record')
-
-  return { institutions: [{ ...bank, activity: { ...activity, state } }], total: 1 }
-}
-
 function institutionDate(value) {
   const parts = value?.match(/^(\d{2})\/(\d{2})\/(\d{4})$/)
   return parts ? parts[3] + '-' + parts[1] + '-' + parts[2] : value?.slice(0, 10)
 }
 
-async function searchAllBranches({ bankName = '', state, startDate, endDate }) {
+async function searchAllBranches({ bankName = '', state, startDate, endDate }, pageLimit) {
   const match = await resolveBank(bankName)
   if (match.error) return match
 
@@ -222,7 +215,7 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }) {
   if (firstYear <= lastYear) {
     const { records, sourceUrl } = await collectFdicRecords('sod', [
       certificateFilter, 'STALPBR:' + state, 'YEAR:[' + firstYear + ' TO ' + lastYear + ']',
-    ], 'UNINUMBR,YEAR,NAMEBR,ADDRESBR,CITYBR,ZIPBR')
+    ], 'UNINUMBR,YEAR,NAMEBR,ADDRESBR,CITYBR,ZIPBR', undefined, pageLimit)
     if (records.length) sources.push({ id: 'sod', label: 'FDIC Summary of Deposits · Branch snapshots', url: sourceUrl })
     for (const row of records) {
       addBranch(row.UNINUMBR, {
@@ -234,7 +227,7 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }) {
   const { records: events, sourceUrl: historyUrl } = await collectFdicRecords('history', [
     certificateFilter, 'OFF_PSTALP:' + state,
     'EFFDATE:[' + startDate + ' TO ' + endDate + ']', 'CHANGECODE:(711 OR 721)',
-  ], 'UNINUM,EFFDATE,CHANGECODE,OFF_NAME,OFF_PADDR,OFF_PCITY,OFF_PZIP5')
+  ], 'UNINUM,EFFDATE,CHANGECODE,OFF_NAME,OFF_PADDR,OFF_PCITY,OFF_PZIP5', undefined, pageLimit)
   if (events.length) sources.push({ id: 'history', label: 'FDIC BankFind · Branch opening and closing records', url: historyUrl })
   for (const event of events) {
     const date = event.EFFDATE.slice(0, 10)
@@ -248,6 +241,7 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }) {
   const { records: offices, snapshotDate, sourceUrl: locationsUrl } = await collectFdicRecords(
     'locations', [certificateFilter, 'STALP:' + state], 'UNINUM,OFFNAME,ADDRESS,CITY,ZIP',
     (date) => Boolean(date && startDate <= date && date <= endDate),
+    pageLimit,
   )
   if (offices.length) sources.push({ id: 'locations', label: 'FDIC BankFind · Active branch locations', url: locationsUrl })
   for (const office of offices) {
@@ -265,7 +259,7 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }) {
 }
 
 async function answerMostBranchesByCity(filters) {
-  const result = await searchAllBranches(filters)
+  const result = await searchAllBranches(filters, 4)
   if (result.error) return result
   const bank = result.institutions[0]
   if (!bank) return { answer: 'I found no FDIC branch records for the selected bank, state, and dates.', sources: [] }
@@ -314,6 +308,46 @@ async function branchOpeningYears({ bankName = '', state, startDate, endDate }) 
   return { answer, sources: [{ id: 'openings', label: 'FDIC BankFind · Branch opening records', url: result.sourceUrl }] }
 }
 
+async function getQuestionRecords(bank, { state, startDate, endDate }, lookup) {
+  const certificate = 'CERT:' + bank.CERT
+  const institutionUrl = new URL('https://api.fdic.gov/banks/institutions')
+  institutionUrl.search = new URLSearchParams({ filters: certificate, limit: '1', format: 'json' })
+  const records = [{
+    id: 'institution', label: 'FDIC institution record · ' + bank.NAME, url: institutionUrl.href, data: bank,
+  }]
+  if (lookup === 'institution') return records
+
+  if (lookup === 'branch_activity') {
+    const activity = await findBankActivity(bank.CERT, state, startDate, endDate)
+    if (activity) {
+      const { sourceUrl, ...example } = activity
+      records.push({ id: 'branch', label: example.evidence, url: sourceUrl, data: { example } })
+    }
+    return records
+  }
+
+  const events = { openings: '711', closures: '721', relocations: '520' }
+  const locations = lookup === 'current_locations'
+  const result = locations
+    ? await queryFdic('locations', [certificate, 'STALP:' + state], 'OFFNAME,ADDRESS,CITY,STALP,ZIP,ESTYMD', 10)
+    : await queryFdic('history', [
+      certificate, 'OFF_PSTALP:' + state, 'EFFDATE:[' + startDate + ' TO ' + endDate + ']',
+      'CHANGECODE:' + events[lookup],
+    ], 'OFF_NAME,OFF_PADDR,OFF_PCITY,OFF_PSTALP,EFFDATE,CHANGECODE_DESC,FRM_OFF_PADDR,FRM_OFF_PCITY', 10)
+  records.push({
+    id: 'branch',
+    label: locations ? 'FDIC active branch listing' : 'FDIC branch ' + lookup,
+    url: result.sourceUrl,
+    data: {
+      coverage: locations ? 'Current snapshot, independent of selected historical dates' : 'Events within selected dates',
+      snapshot: locations ? result.meta.index?.createTimestamp : undefined,
+      totalMatchingRecords: result.meta.total,
+      sample: result.data.map(({ data }) => data),
+    },
+  })
+  return records
+}
+
 app.get('/api/institutions', async (req, res) => {
   const error = filterError(req.query)
   if (error) return res.status(400).json({ error })
@@ -360,18 +394,30 @@ app.post('/api/ask', limitQuestions, express.json({ limit: '4kb' }), async (req,
       return res.status(503).json({ error: 'The AI panel needs a Gemini API key configured on the server.' })
     }
 
-    const result = await searchBank(filters)
-    if (result.error) return res.status(422).json({ error: result.error })
-    const bank = result.institutions[0]
-    if (!bank) return res.json({ answer: 'I found no FDIC evidence for the selected bank, state, and dates.', sources: [] })
+    const plan = await planBankQuestion(question.trim(), filters)
+    if (!plan) return res.json({ answer: scopeMessage, sources: [] })
+    const match = await resolveBank(filters.bankName ?? '')
+    if (match.error) return res.status(422).json({ error: match.error })
+    const bank = match.bank ?? (await findFdicEvidence(
+      'institutions', ['CERT:' + match.certificate], institutionFields,
+    )).record
+    if (!bank) throw new Error('FDIC did not return the matched institution record')
 
-    res.json(await answerBankQuestion(question.trim(), filters, bank))
+    const records = await getQuestionRecords(bank, filters, plan.fdicLookup)
+    const webRecords = await searchBankWeb(bank.NAME, filters, plan.webTopic).catch((error) => {
+      console.error('Optional public web lookup failed:', error.message)
+      return []
+    })
+    res.json(await answerBankQuestion(question.trim(), filters, [...records, ...webRecords]))
   } catch (error) {
     if (error.status === 429) {
       if (error.retryAfter) res.set('Retry-After', error.retryAfter)
       return res.status(429).json({ error: 'A data provider is limiting requests. Wait before trying again.' })
     }
     console.error('Bank question failed:', error.message)
+    if (error.status === 422) {
+      return res.status(422).json({ error: 'This question needs too many FDIC records. Try a shorter date range.' })
+    }
     if (error.provider === 'Gemini' && error.status === 400) {
       return res.status(502).json({ error: 'Gemini rejected the request. Check the Express console for the error code.' })
     }
