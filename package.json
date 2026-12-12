@@ -15,5 +15,8 @@
   "bugs": {
     "url": "https://github.com/Kchen2461/BankTrace/issues"
   },
-  "homepage": "https://github.com/Kchen2461/BankTrace#readme"
+  "homepage": "https://github.com/Kchen2461/BankTrace#readme",
+  "dependencies": {
+    "express": "^5.3.0"
+  }
 }
