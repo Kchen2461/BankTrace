@@ -5,6 +5,7 @@ import BankInfo from './BankInfo.vue'
 
 const earliestDate = '2010-01-01'
 const states = stateNames.trim().split(/\r?\n/).map((line) => line.split(' - '))
+const bankName = ref('')
 const selectedState = ref('')
 const startDate = ref('')
 const endDate = ref('')
@@ -14,6 +15,7 @@ const error = ref('')
 const searched = ref(false)
 
 function fillExampleFilters() {
+  bankName.value = 'Wells Fargo'
   selectedState.value = 'GA'
   startDate.value = '2010-01-01'
   endDate.value = '2026-12-31'
@@ -28,6 +30,7 @@ async function search() {
 
   try {
     const params = new URLSearchParams({
+      bankName: bankName.value.trim(),
       state: selectedState.value,
       startDate: startDate.value,
       endDate: endDate.value,
@@ -56,8 +59,12 @@ async function search() {
 
 <template>
   <section id="banks-panel" aria-labelledby="banks-heading">
-    <h1 id="banks-heading">Wells Fargo branch activity</h1>
+    <h1 id="banks-heading">Bank branch activity</h1>
     <form id="filter" @submit.prevent="search()">
+      <label>
+        Bank name
+        <input v-model="bankName" type="search" placeholder="Defaults to Wells Fargo" maxlength="150">
+      </label>
       <label>
         Branch state
         <select v-model="selectedState" required>
@@ -81,7 +88,7 @@ async function search() {
       <p v-if="loading" role="status">Loading FDIC records…</p>
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-if="searched && !institutions.length">
-        No FDIC evidence of Wells Fargo branch activity was found for these dates.
+        No FDIC evidence of branch activity was found for this bank, state, and date range.
       </p>
       <template v-if="institutions.length">
         <BankInfo v-for="institution in institutions" :key="institution.CERT" :record="institution" />

@@ -1,6 +1,8 @@
 const express = require('express')
 const app = express()
 const wellsFargoCertificate = 3511
+const institutionFields = 'NAME,CERT,ESTYMD,ENDEFYMD,ACTIVE'
+const bankNameLookupLimit = 10
 
 function isValidDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
@@ -8,12 +10,12 @@ function isValidDate(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
-async function findFdicEvidence(endpoint, filters, fields) {
+async function queryFdic(endpoint, filters, fields, limit = 1) {
   const url = new URL('https://api.fdic.gov/banks/' + endpoint)
   url.search = new URLSearchParams({
-    filters: ['CERT:' + wellsFargoCertificate, ...filters].join(' AND '),
+    filters: filters.join(' AND '),
     fields,
-    limit: '1',
+    limit: String(limit),
     format: 'json',
   })
 
@@ -24,16 +26,48 @@ async function findFdicEvidence(endpoint, filters, fields) {
     error.retryAfter = response.headers.get('retry-after')
     throw error
   }
-  const result = await response.json()
+  return response.json()
+}
+
+async function findFdicEvidence(endpoint, filters, fields) {
+  const result = await queryFdic(endpoint, filters, fields)
   return { record: result.data[0]?.data, snapshotDate: result.meta?.index?.createTimestamp?.slice(0, 10) }
 }
 
-async function findWellsFargoActivity(state, startDate, endDate) {
+function normalizeBankName(name) {
+  return name.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+async function resolveBank(bankName) {
+  const name = normalizeBankName(bankName)
+  const wellsFargoNames = ['wells fargo', 'wells fargo bank', 'wells fargo bank, national association']
+  if (!name || wellsFargoNames.includes(name)) {
+    return { certificate: wellsFargoCertificate }
+  }
+
+  const namePattern = name.split(' ')
+    .map((word) => word.replace(/[+\-=&|!(){}\[\]^"~*?:\\/<>]/g, '\\$&'))
+    .join('\\ ')
+  const result = await queryFdic('institutions', ['NAME:' + namePattern + '*'], institutionFields, bankNameLookupLimit)
+  const candidates = result.data.map(({ data }) => data)
+  if (candidates.length === 0) {
+    return { error: 'No FDIC institution matched that bank name. Try its official name.' }
+  }
+  const exactMatches = candidates.filter((bank) => normalizeBankName(bank.NAME) === name)
+  const matches = exactMatches.length ? exactMatches : candidates
+  if (result.meta.total > candidates.length || matches.length !== 1) {
+    return { error: 'Multiple FDIC institutions matched that name. Enter a more specific bank name.' }
+  }
+  return { certificate: matches[0].CERT, bank: matches[0] }
+}
+
+async function findBankActivity(certificate, state, startDate, endDate) {
+  const certificateFilter = 'CERT:' + certificate
   const firstYear = Number(startDate.slice(0, 4)) + Number(startDate.slice(5) > '06-30')
   const lastYear = Number(endDate.slice(0, 4)) - Number(endDate.slice(5) < '06-30')
   if (firstYear <= lastYear) {
     const { record } = await findFdicEvidence('sod', [
-      'STALPBR:' + state, 'YEAR:[' + firstYear + ' TO ' + lastYear + ']',
+      certificateFilter, 'STALPBR:' + state, 'YEAR:[' + firstYear + ' TO ' + lastYear + ']',
     ], 'YEAR,NAMEFULL,NAMEBR,ADDRESBR,CITYBR,ZIPBR')
     if (record) {
       return {
@@ -49,6 +83,7 @@ async function findWellsFargoActivity(state, startDate, endDate) {
   }
 
   const { record: event } = await findFdicEvidence('history', [
+    certificateFilter,
     'OFF_PSTALP:' + state,
     'EFFDATE:[' + startDate + ' TO ' + endDate + ']',
     'CHANGECODE:(711 OR 721)',
@@ -66,7 +101,7 @@ async function findWellsFargoActivity(state, startDate, endDate) {
   }
 
   const { record: office, snapshotDate } = await findFdicEvidence('locations', [
-    'STALP:' + state,
+    certificateFilter, 'STALP:' + state,
   ], 'NAME,OFFNAME,ADDRESS,CITY,ZIP')
   if (office && startDate <= snapshotDate && snapshotDate <= endDate) {
     return {
@@ -84,7 +119,10 @@ async function findWellsFargoActivity(state, startDate, endDate) {
 }
 
 app.get('/api/institutions', async (req, res) => {
-  const { state, startDate, endDate } = req.query
+  const { bankName = '', state, startDate, endDate } = req.query
+  if (typeof bankName !== 'string' || bankName.length > 150) {
+    return res.status(400).json({ error: 'Enter a bank name of up to 150 characters.' })
+  }
   if (typeof state !== 'string' || !/^[A-Z]{2}$/.test(state)) {
     return res.status(400).json({ error: 'Select a state.' })
   }
@@ -93,13 +131,16 @@ app.get('/api/institutions', async (req, res) => {
   }
 
   try {
-    const activity = await findWellsFargoActivity(state, startDate, endDate)
+    const match = await resolveBank(bankName)
+    if (match.error) return res.status(422).json({ error: match.error })
+
+    const activity = await findBankActivity(match.certificate, state, startDate, endDate)
     if (!activity) return res.json({ institutions: [], total: 0 })
 
-    const { record: bank } = await findFdicEvidence(
-      'institutions', [], 'NAME,CERT,ESTYMD,ENDEFYMD,ACTIVE',
-    )
-    if (!bank) throw new Error('FDIC did not return the Wells Fargo institution record')
+    const bank = match.bank ?? (await findFdicEvidence(
+      'institutions', ['CERT:' + match.certificate], institutionFields,
+    )).record
+    if (!bank) throw new Error('FDIC did not return the matched institution record')
 
     res.json({ institutions: [{ ...bank, activity: { ...activity, state } }], total: 1 })
   } catch (error) {
