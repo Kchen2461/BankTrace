@@ -1,11 +1,18 @@
-<script setup></script>
+<script setup>
+import "@/components/Header.vue"
+import "@/components/BankInfoPanel.vue"
+import "@/components/BankMapPanel.vue"
+import "@/components/AIPanel.vue"
+import Header from "@/components/Header.vue";
+import BankInfoPanel from "@/components/BankInfoPanel.vue";
+import AIPanel from "@/components/AIPanel.vue";
+</script>
 
 <template>
-  <h1>You did it!</h1>
-  <p>
-    Visit <a href="https://vuejs.org/" target="_blank" rel="noopener">vuejs.org</a> to read the
-    documentation
-  </p>
+  <Header></Header>
+  <BankInfoPanel></BankInfoPanel>
+  <AIPanel></AIPanel>
 </template>
 
-<style scoped></style>
+<style scoped>
+</style>
