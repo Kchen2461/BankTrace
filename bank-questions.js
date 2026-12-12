@@ -75,12 +75,12 @@ async function answerBankQuestion(question, { state, startDate, endDate }, bank)
         generationConfig: {
           maxOutputTokens: 400,
           responseMimeType: 'application/json',
-          responseSchema: {
-            type: 'OBJECT',
+          responseJsonSchema: {
+            type: 'object',
             properties: {
-              status: { type: 'STRING', enum: ['answered', 'out_of_scope', 'insufficient'] },
-              answer: { type: 'STRING' },
-              sourceIds: { type: 'ARRAY', items: { type: 'STRING', enum: ['institution', 'branch'] } },
+              status: { type: 'string', enum: ['answered', 'out_of_scope', 'insufficient'] },
+              answer: { type: 'string' },
+              sourceIds: { type: 'array', items: { type: 'string', enum: ['institution', 'branch'] } },
             },
             required: ['status', 'answer', 'sourceIds'],
           },
@@ -89,7 +89,12 @@ async function answerBankQuestion(question, { state, startDate, endDate }, bank)
     },
   )
   if (!response.ok) {
-    const error = new Error('Gemini returned HTTP ' + response.status)
+    const body = await response.json().catch(() => null)
+    const codes = [body?.error?.status, ...(Array.isArray(body?.error?.details)
+      ? body.error.details.map((detail) => detail?.reason) : [])]
+      .filter((code) => typeof code === 'string' && /^[A-Z][A-Z_]{2,60}$/.test(code))
+    const error = new Error('Gemini returned HTTP ' + response.status + (codes.length ? ' (' + codes.join(', ') + ')' : ''))
+    error.provider = 'Gemini'
     error.status = response.status
     error.retryAfter = response.headers.get('retry-after')
     throw error

@@ -153,6 +153,27 @@ async function searchBank({ bankName = '', state, startDate, endDate }) {
   return { institutions: [{ ...bank, activity: { ...activity, state } }], total: 1 }
 }
 
+async function branchOpeningYears({ bankName = '', state, startDate, endDate }) {
+  const match = await resolveBank(bankName)
+  if (match.error) return match
+
+  const result = await queryFdic('history', [
+    'CERT:' + match.certificate,
+    'OFF_PSTALP:' + state,
+    'EFFDATE:[' + startDate + ' TO ' + endDate + ']',
+    'CHANGECODE:711',
+  ], 'EFFDATE', 1000)
+  const years = [...new Set(result.data.map(({ data }) => data.EFFDATE.slice(0, 4)))].sort()
+  const scope = state + ' from ' + startDate + ' through ' + endDate
+  const bank = match.bank?.NAME ?? 'Wells Fargo'
+  const answer = result.meta.total > result.data.length
+    ? 'The FDIC returned a partial result for ' + scope + '. Years in the returned records: ' + years.join(', ') + '.'
+    : years.length
+      ? 'FDIC records show ' + bank + ' branch openings in ' + scope + ' in these years: ' + years.join(', ') + '.'
+      : 'The FDIC returned no branch-opening records for ' + bank + ' in ' + scope + '.'
+  return { answer, sources: [{ id: 'openings', label: 'FDIC BankFind · Branch opening records', url: result.sourceUrl }] }
+}
+
 app.get('/api/institutions', async (req, res) => {
   const error = filterError(req.query)
   if (error) return res.status(400).json({ error })
@@ -174,11 +195,25 @@ app.post('/api/ask', limitQuestions, express.json({ limit: '4kb' }), async (req,
   const { question, filters } = req.body ?? {}
   const error = questionError(question) || filterError(filters ?? {})
   if (error) return res.status(400).json({ error })
-  if (!process.env.GEMINI_API_KEY) {
-    return res.status(503).json({ error: 'The AI panel needs a Gemini API key configured on the server.' })
-  }
 
   try {
+    const openingQuestion = normalizeBankName(question).match(
+      /^in which years (?:have|were) (?:(.+?) )?branches (?:been )?(?:established|opened)\??$/,
+    )
+    if (openingQuestion) {
+      const requestedBank = openingQuestion[1]
+      const selectedBank = normalizeBankName(filters.bankName || 'Wells Fargo')
+      if (requestedBank && requestedBank !== selectedBank) {
+        return res.status(422).json({ error: 'Select the bank named in the question before asking about its opening years.' })
+      }
+      const result = await branchOpeningYears(filters)
+      if (result.error) return res.status(422).json({ error: result.error })
+      return res.json(result)
+    }
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(503).json({ error: 'The AI panel needs a Gemini API key configured on the server.' })
+    }
+
     const result = await searchBank(filters)
     if (result.error) return res.status(422).json({ error: result.error })
     const bank = result.institutions[0]
@@ -191,6 +226,9 @@ app.post('/api/ask', limitQuestions, express.json({ limit: '4kb' }), async (req,
       return res.status(429).json({ error: 'A data provider is limiting requests. Wait before trying again.' })
     }
     console.error('Bank question failed:', error.message)
+    if (error.provider === 'Gemini' && error.status === 400) {
+      return res.status(502).json({ error: 'Gemini rejected the request. Check the Express console for the error code.' })
+    }
     res.status(502).json({ error: 'Could not answer the question right now. Please try again.' })
   }
 }, (error, req, res, next) => {
