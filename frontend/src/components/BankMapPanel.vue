@@ -1,9 +1,277 @@
 <script setup>
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import L from 'leaflet'
+import { feature } from 'topojson-client'
+import atlas from 'us-atlas/states-10m.json'
+import stateNames from '@/assets/states.txt?raw'
+import 'leaflet/dist/leaflet.css'
+
+const props = defineProps({
+  state: { type: String, default: '' },
+  institution: { type: Object, default: null },
+})
+
+const names = new Map(stateNames.trim().split(/\r?\n/).map((line) => line.split(' - ')))
+const stateFeatures = feature(atlas, atlas.objects.states).features
+const mapContainer = ref(null)
+const granularity = ref('month')
+const timelineValue = ref(0)
+const tilesUnavailable = ref(false)
+const matchingInstitution = computed(() => (
+  props.institution?.branchState === props.state ? props.institution : null
+))
+const stateName = computed(() => names.get(props.state))
+const dateFormatter = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' })
+
+function monthIndex(date) {
+  const [year, month] = date.split('-').map(Number)
+  return year * 12 + month - 1
+}
+
+function dateForMonth(index, lastDay = false) {
+  const year = Math.floor(index / 12)
+  const month = index % 12
+  return new Date(Date.UTC(year, month + Number(lastDay), lastDay ? 0 : 1)).toISOString().slice(0, 10)
+}
+
+const range = computed(() => {
+  const institution = matchingInstitution.value
+  if (!institution?.dateRange || !institution.branches.length) return null
+  const { startDate, endDate } = institution.dateRange
+  const latestObservation = institution.branches.reduce(
+    (latest, branch) => branch.lastSeen > latest ? branch.lastSeen : latest, startDate,
+  )
+  return { startDate, endDate: latestObservation < endDate ? latestObservation : endDate }
+})
+
+const limits = computed(() => {
+  if (!range.value) return { min: 0, max: 0 }
+  if (granularity.value === 'year') {
+    return { min: Number(range.value.startDate.slice(0, 4)), max: Number(range.value.endDate.slice(0, 4)) }
+  }
+  return { min: monthIndex(range.value.startDate), max: monthIndex(range.value.endDate) }
+})
+
+watch(limits, () => { timelineValue.value = limits.value.max }, { immediate: true })
+
+const period = computed(() => {
+  if (!range.value) return null
+  const value = Math.min(limits.value.max, Math.max(limits.value.min, timelineValue.value))
+  const yearly = granularity.value === 'year'
+  const first = yearly ? value + '-01-01' : dateForMonth(value)
+  const last = yearly ? value + '-12-31' : dateForMonth(value, true)
+  return {
+    start: first < range.value.startDate ? range.value.startDate : first,
+    end: last > range.value.endDate ? range.value.endDate : last,
+  }
+})
+
+const periodLabel = computed(() => {
+  if (!period.value) return ''
+  const { start, end } = period.value
+  const date = (value) => dateFormatter.format(new Date(value + 'T00:00:00Z'))
+  return start === end ? date(start) : date(start) + ' – ' + date(end)
+})
+
+const plotted = computed(() => {
+  if (!period.value) return { pins: [], missing: 0 }
+  const { start, end } = period.value
+  const pins = []
+  let missing = 0
+  for (const branch of matchingInstitution.value.branches) {
+    if (branch.firstSeen > end || branch.lastSeen < start) continue
+    const position = branch.positions?.findLast((entry) => entry.date <= end)
+    if (!position) {
+      missing += 1
+      continue
+    }
+    const status = branch.closed >= start && branch.closed <= end ? 'closed'
+      : branch.opened >= start && branch.opened <= end ? 'opened' : 'observed'
+    pins.push({ branch, position, status })
+  }
+  return { pins, missing }
+})
+
+let map
+let boundaryLayer
+let markerLayer
+let resizeObserver
+
+function focusState() {
+  if (!map) return
+  boundaryLayer.clearLayers()
+  const selected = stateFeatures.find((state) => state.properties.name === stateName.value)
+  if (!selected) {
+    map.setView([39.5, -98.35], 4)
+    return
+  }
+  const outline = L.geoJSON(selected, {
+    interactive: false,
+    coordsToLatLng: ([lng, lat]) => L.latLng(lat, wrapLongitude(lng)),
+    style: { color: '#215c85', weight: 2, fillOpacity: 0.07 },
+  }).addTo(boundaryLayer)
+  map.fitBounds(outline.getBounds(), { padding: [20, 20], maxZoom: 11 })
+}
+
+function wrapLongitude(lng) {
+  return props.state === 'AK' && lng > 0 ? lng - 360 : lng
+}
+
+function renderPins() {
+  if (!markerLayer) return
+  markerLayer.clearLayers()
+  for (const { branch, position, status } of plotted.value.pins) {
+    const name = position.name || branch.name || 'Branch'
+    const content = document.createElement('div')
+    const title = document.createElement('strong')
+    title.textContent = name
+    content.append(title, document.createElement('br'))
+    const address = [position.address, position.city, props.state, position.zip].filter(Boolean).join(', ')
+    if (address) content.append(address, document.createElement('br'))
+    content.append('FDIC record dated ' + position.date)
+    if (status !== 'observed') {
+      content.append(document.createElement('br'), status === 'closed' ? 'Closed ' + branch.closed : 'Opened ' + branch.opened)
+    }
+
+    L.marker([position.lat, wrapLongitude(position.lng)], {
+      title: name,
+      icon: L.divIcon({
+        className: 'branch-pin branch-pin--' + status,
+        html: status === 'closed' ? '×' : status === 'opened' ? '+' : '•',
+        iconSize: [22, 22],
+        iconAnchor: [11, 11],
+      }),
+    }).bindPopup(content).addTo(markerLayer)
+  }
+}
+
+onMounted(() => {
+  map = L.map(mapContainer.value, { scrollWheelZoom: false })
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+  }).on('tileerror', () => { tilesUnavailable.value = true })
+    .on('tileload', () => { tilesUnavailable.value = false })
+    .addTo(map)
+  boundaryLayer = L.layerGroup().addTo(map)
+  markerLayer = L.layerGroup().addTo(map)
+  focusState()
+  renderPins()
+
+  resizeObserver = new ResizeObserver(() => map?.invalidateSize({ pan: false }))
+  resizeObserver.observe(mapContainer.value)
+})
+
+watch(() => props.state, focusState)
+watch(plotted, renderPins)
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  map?.remove()
+})
 </script>
 
 <template>
+  <section class="bank-map" aria-labelledby="bank-map-heading">
+    <div class="map-heading">
+      <h2 id="bank-map-heading">{{ stateName ? stateName + ' branch map' : 'Branch map' }}</h2>
+      <button v-if="stateName" type="button" @click="focusState">Reset map view</button>
+    </div>
+    <div ref="mapContainer" class="map" role="region" aria-label="Interactive bank branch map"></div>
+    <p v-if="tilesUnavailable" role="status">Some basemap tiles are unavailable.</p>
 
+    <div v-if="period" class="timeline">
+      <div class="timeline-heading">
+        <label for="branch-timeline">Branch timeline</label>
+        <label>
+          View by
+          <select v-model="granularity">
+            <option value="month">Month</option>
+            <option value="year">Year</option>
+          </select>
+        </label>
+      </div>
+      <input
+        id="branch-timeline"
+        v-model.number="timelineValue"
+        type="range"
+        :min="limits.min"
+        :max="limits.max"
+        :disabled="limits.min === limits.max"
+        :aria-valuetext="periodLabel"
+      >
+      <output for="branch-timeline">{{ periodLabel }}</output>
+      <div class="legend" aria-label="Map marker legend">
+        <span>• Observed</span><span>+ Opened</span><span>× Closed</span>
+      </div>
+      <p role="status">
+        {{ plotted.pins.length }} mapped {{ plotted.pins.length === 1 ? 'branch' : 'branches' }}.
+        <span v-if="plotted.missing">{{ plotted.missing }} without usable coordinates for this period.</span>
+      </p>
+      <p class="coverage">The timeline uses dated FDIC records. Coverage between observations is approximate.</p>
+    </div>
+    <p v-else>Search for a bank in this state to see its branch timeline.</p>
+  </section>
 </template>
 
 <style scoped>
+.bank-map {
+  margin-block: 1.5rem;
+}
+
+.map-heading,
+.timeline-heading,
+.legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.map {
+  height: clamp(19rem, 55vh, 34rem);
+  background: #e9f0f3;
+  border: 1px solid #7796a6;
+  border-radius: 0.5rem;
+  isolation: isolate;
+}
+
+.timeline {
+  margin-top: 0.75rem;
+}
+
+.timeline input {
+  display: block;
+  width: 100%;
+  margin: 0.5rem 0;
+}
+
+.legend {
+  justify-content: flex-start;
+  margin-top: 0.5rem;
+}
+
+.coverage {
+  font-size: 0.9rem;
+}
+
+.map :deep(.branch-pin) {
+  box-sizing: border-box;
+  text-align: center;
+  line-height: 18px;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: #1f567f;
+  color: white;
+  font-size: 16px;
+  font-weight: bold;
+}
+
+.map :deep(.branch-pin--opened) {
+  background: #146340;
+}
+
+.map :deep(.branch-pin--closed) {
+  background: #9f3029;
+}
 </style>

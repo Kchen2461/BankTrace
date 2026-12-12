@@ -1,9 +1,9 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import stateNames from '@/assets/states.txt?raw'
 import BankInfo from './BankInfo.vue'
 
-const emit = defineEmits(['search-context'])
+const emit = defineEmits(['search-context', 'state-changed', 'map-results'])
 
 const earliestDate = '2010-01-01'
 const states = stateNames.trim().split(/\r?\n/).map((line) => line.split(' - '))
@@ -15,6 +15,8 @@ const institutions = ref([])
 const loading = ref(false)
 const error = ref('')
 const searched = ref(false)
+
+watch(selectedState, (state) => emit('state-changed', state))
 
 function fillExampleFilters() {
   bankName.value = 'Wells Fargo'
@@ -30,6 +32,7 @@ async function search() {
   institutions.value = []
   searched.value = false
   emit('search-context', null)
+  emit('map-results', null)
 
   try {
     const filters = {
@@ -50,6 +53,7 @@ async function search() {
     if (!response.ok) throw new Error(result.error)
 
     institutions.value = result.institutions
+    emit('map-results', institutions.value[0] ?? null)
     searched.value = true
     if (institutions.value.length) emit('search-context', filters)
   } catch (cause) {

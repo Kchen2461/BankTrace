@@ -192,11 +192,17 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }, p
 
   const branches = new Map()
   const sources = []
-  function addBranch(id, { date, name, address, city, zip, opened, closed }) {
+  function addBranch(id, { date, name, address, city, zip, opened, closed, latitude, longitude }) {
     const key = id > 0 ? String(id) : [address, city, zip, name]
       .map((value) => String(value ?? '').trim().toUpperCase()).join('|')
     const previous = branches.get(key)
     const latest = !previous || date >= previous.lastSeen
+    const positions = previous?.positions ?? []
+    const lat = Number(latitude)
+    const lng = Number(longitude)
+    if (Math.abs(lat) > 0 && Math.abs(lat) <= 90 && Math.abs(lng) > 0 && Math.abs(lng) <= 180) {
+      positions.push({ date, lat, lng, name, address, city, zip })
+    }
     branches.set(key, {
       id: key,
       name: (latest && name) || previous?.name,
@@ -207,6 +213,7 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }, p
       lastSeen: latest ? date : previous.lastSeen,
       opened: opened || previous?.opened,
       closed: closed || previous?.closed,
+      positions,
     })
   }
 
@@ -215,11 +222,12 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }, p
   if (firstYear <= lastYear) {
     const { records, sourceUrl } = await collectFdicRecords('sod', [
       certificateFilter, 'STALPBR:' + state, 'YEAR:[' + firstYear + ' TO ' + lastYear + ']',
-    ], 'UNINUMBR,YEAR,NAMEBR,ADDRESBR,CITYBR,ZIPBR', undefined, pageLimit)
+    ], 'UNINUMBR,YEAR,NAMEBR,ADDRESBR,CITYBR,ZIPBR,SIMS_LATITUDE,SIMS_LONGITUDE', undefined, pageLimit)
     if (records.length) sources.push({ id: 'sod', label: 'FDIC Summary of Deposits · Branch snapshots', url: sourceUrl })
     for (const row of records) {
       addBranch(row.UNINUMBR, {
         date: row.YEAR + '-06-30', name: row.NAMEBR, address: row.ADDRESBR, city: row.CITYBR, zip: row.ZIPBR,
+        latitude: row.SIMS_LATITUDE, longitude: row.SIMS_LONGITUDE,
       })
     }
   }
@@ -227,7 +235,7 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }, p
   const { records: events, sourceUrl: historyUrl } = await collectFdicRecords('history', [
     certificateFilter, 'OFF_PSTALP:' + state,
     'EFFDATE:[' + startDate + ' TO ' + endDate + ']', 'CHANGECODE:(711 OR 721)',
-  ], 'UNINUM,EFFDATE,CHANGECODE,OFF_NAME,OFF_PADDR,OFF_PCITY,OFF_PZIP5', undefined, pageLimit)
+  ], 'UNINUM,EFFDATE,CHANGECODE,OFF_NAME,OFF_PADDR,OFF_PCITY,OFF_PZIP5,OFF_LATITUDE,OFF_LONGITUDE', undefined, pageLimit)
   if (events.length) sources.push({ id: 'history', label: 'FDIC BankFind · Branch opening and closing records', url: historyUrl })
   for (const event of events) {
     const date = event.EFFDATE.slice(0, 10)
@@ -235,11 +243,12 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }, p
       date, name: event.OFF_NAME, address: event.OFF_PADDR, city: event.OFF_PCITY, zip: event.OFF_PZIP5,
       opened: Number(event.CHANGECODE) === 711 ? date : undefined,
       closed: Number(event.CHANGECODE) === 721 ? date : undefined,
+      latitude: event.OFF_LATITUDE, longitude: event.OFF_LONGITUDE,
     })
   }
 
   const { records: offices, snapshotDate, sourceUrl: locationsUrl } = await collectFdicRecords(
-    'locations', [certificateFilter, 'STALP:' + state], 'UNINUM,OFFNAME,ADDRESS,CITY,ZIP',
+    'locations', [certificateFilter, 'STALP:' + state], 'UNINUM,OFFNAME,ADDRESS,CITY,ZIP,LATITUDE,LONGITUDE',
     (date) => Boolean(date && startDate <= date && date <= endDate),
     pageLimit,
   )
@@ -247,12 +256,14 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }, p
   for (const office of offices) {
     addBranch(office.UNINUM, {
       date: snapshotDate, name: office.OFFNAME, address: office.ADDRESS, city: office.CITY, zip: office.ZIP,
+      latitude: office.LATITUDE, longitude: office.LONGITUDE,
     })
   }
 
   const branchList = [...branches.values()].sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''))
+  for (const branch of branchList) branch.positions.sort((a, b) => a.date.localeCompare(b.date))
   return {
-    institutions: branchList.length ? [{ ...bank, branchState: state, branches: branchList }] : [],
+    institutions: branchList.length ? [{ ...bank, branchState: state, branches: branchList, dateRange: { startDate, endDate } }] : [],
     total: branchList.length ? 1 : 0,
     sources,
   }
