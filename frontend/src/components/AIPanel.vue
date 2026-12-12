@@ -6,6 +6,7 @@ const props = defineProps({
 })
 const question = ref('')
 const answer = ref('')
+const sources = ref([])
 const error = ref('')
 const loading = ref(false)
 let pendingRequest
@@ -13,6 +14,7 @@ let pendingRequest
 watch(() => props.filters, () => {
   pendingRequest?.abort()
   answer.value = ''
+  sources.value = []
   error.value = ''
 })
 
@@ -20,6 +22,7 @@ async function ask() {
   if (!props.filters || !question.value.trim() || loading.value) return
   loading.value = true
   answer.value = ''
+  sources.value = []
   error.value = ''
   const controller = new AbortController()
   pendingRequest = controller
@@ -36,7 +39,10 @@ async function ask() {
     }
     const result = await response.json()
     if (!response.ok) throw new Error(result.error)
-    if (!controller.signal.aborted) answer.value = result.answer
+    if (!controller.signal.aborted) {
+      answer.value = result.answer
+      sources.value = result.sources ?? []
+    }
   } catch (cause) {
     if (!controller.signal.aborted) error.value = cause.message || 'Could not answer the question.'
   } finally {
@@ -71,6 +77,14 @@ async function ask() {
     <p v-if="loading" role="status">Looking up FDIC records…</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="answer" class="answer" role="status">{{ answer }}</p>
+    <section v-if="sources.length" aria-labelledby="answer-sources-heading">
+      <h3 id="answer-sources-heading">Sources</h3>
+      <ul>
+        <li v-for="source in sources" :key="source.id">
+          <a :href="source.url" target="_blank" rel="noopener noreferrer">{{ source.label }}</a>
+        </li>
+      </ul>
+    </section>
   </section>
 </template>
 

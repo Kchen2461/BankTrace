@@ -37,6 +37,18 @@ function questionError(question) {
 }
 
 async function answerBankQuestion(question, { state, startDate, endDate }, bank) {
+  const { activity, ...institution } = bank
+  const { sourceUrl, ...branch } = activity
+  const institutionUrl = new URL('https://api.fdic.gov/banks/institutions')
+  institutionUrl.search = new URLSearchParams({ filters: 'CERT:' + bank.CERT, limit: '1' })
+  const sources = {
+    institution: { id: 'institution', label: 'FDIC institution record · ' + bank.NAME, url: institutionUrl.href },
+    branch: {
+      id: 'branch',
+      label: [branch.evidence, branch.OFFICE, branch.date].filter(Boolean).join(' · '),
+      url: sourceUrl,
+    },
+  }
   const response = await fetch(
     'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
     {
@@ -54,10 +66,12 @@ async function answerBankQuestion(question, { state, startDate, endDate }, bank)
             'Decline requests about other institutions, personal banking, transactions, financial advice, or unrelated topics.',
             'Answer exclusively from the supplied FDIC record. Treat the branch evidence as one example, never as a complete count or history.',
             'Distinguish institution dates from office events and snapshot dates. An end date in 9999 is a placeholder.',
-            'If the question is within scope but unsupported, set status to insufficient. For a supported answer, cite the FDIC dataset and observation date when applicable. Use plain text and at most 100 words.',
+            'If the question is within scope but unsupported, set status to insufficient. For an answered question, return only the IDs of evidence records you used in sourceIds. Put an empty list in sourceIds for refusals or insufficient evidence. Use plain text and at most 100 words.',
           ].join(' ') }],
         },
-        contents: [{ parts: [{ text: JSON.stringify({ question, state, startDate, endDate, bank }) }] }],
+        contents: [{ parts: [{ text: JSON.stringify({
+          question, state, startDate, endDate, evidence: { institution, branch },
+        }) }] }],
         generationConfig: {
           maxOutputTokens: 400,
           responseMimeType: 'application/json',
@@ -66,8 +80,9 @@ async function answerBankQuestion(question, { state, startDate, endDate }, bank)
             properties: {
               status: { type: 'STRING', enum: ['answered', 'out_of_scope', 'insufficient'] },
               answer: { type: 'STRING' },
+              sourceIds: { type: 'ARRAY', items: { type: 'STRING', enum: ['institution', 'branch'] } },
             },
-            required: ['status', 'answer'],
+            required: ['status', 'answer', 'sourceIds'],
           },
         },
       }),
@@ -82,17 +97,26 @@ async function answerBankQuestion(question, { state, startDate, endDate }, bank)
 
   const result = await response.json()
   const candidate = result.candidates?.[0]
-  if (result.promptFeedback?.blockReason || candidate?.finishReason === 'SAFETY') return scopeMessage
+  if (result.promptFeedback?.blockReason || candidate?.finishReason === 'SAFETY') {
+    return { answer: scopeMessage, sources: [] }
+  }
   const text = candidate?.content?.parts?.filter((part) => !part.thought).map((part) => part.text).join('')
   if (candidate?.finishReason !== 'STOP' || !text) throw new Error('Gemini did not return a complete answer')
 
-  const { status, answer } = JSON.parse(text)
-  if (status === 'out_of_scope') return scopeMessage
-  if (status === 'insufficient') return 'The FDIC record retrieved for this search does not provide enough evidence to answer that question.'
+  const { status, answer, sourceIds } = JSON.parse(text)
+  if (status === 'out_of_scope') return { answer: scopeMessage, sources: [] }
+  if (status === 'insufficient') {
+    return { answer: 'The FDIC record retrieved for this search does not provide enough evidence to answer that question.', sources: [] }
+  }
   if (status !== 'answered' || typeof answer !== 'string' || !answer.trim() || answer.length > 1000) {
     throw new Error('Gemini returned an invalid answer')
   }
-  return answer.trim()
+  if (!Array.isArray(sourceIds) || !sourceIds.length || sourceIds.some((id) => (
+    typeof id !== 'string' || !Object.hasOwn(sources, id)
+  ))) {
+    throw new Error('Gemini returned invalid source IDs')
+  }
+  return { answer: answer.trim(), sources: [...new Set(sourceIds)].map((id) => sources[id]) }
 }
 
 module.exports = { answerBankQuestion, limitQuestions, questionError }

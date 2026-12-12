@@ -27,12 +27,16 @@ async function queryFdic(endpoint, filters, fields, limit = 1) {
     error.retryAfter = response.headers.get('retry-after')
     throw error
   }
-  return response.json()
+  return { ...await response.json(), sourceUrl: url.href }
 }
 
 async function findFdicEvidence(endpoint, filters, fields) {
   const result = await queryFdic(endpoint, filters, fields)
-  return { record: result.data[0]?.data, snapshotDate: result.meta?.index?.createTimestamp?.slice(0, 10) }
+  return {
+    record: result.data[0]?.data,
+    snapshotDate: result.meta?.index?.createTimestamp?.slice(0, 10),
+    sourceUrl: result.sourceUrl,
+  }
 }
 
 function normalizeBankName(name) {
@@ -67,7 +71,7 @@ async function findBankActivity(certificate, state, startDate, endDate) {
   const firstYear = Number(startDate.slice(0, 4)) + Number(startDate.slice(5) > '06-30')
   const lastYear = Number(endDate.slice(0, 4)) - Number(endDate.slice(5) < '06-30')
   if (firstYear <= lastYear) {
-    const { record } = await findFdicEvidence('sod', [
+    const { record, sourceUrl } = await findFdicEvidence('sod', [
       certificateFilter, 'STALPBR:' + state, 'YEAR:[' + firstYear + ' TO ' + lastYear + ']',
     ], 'YEAR,NAMEFULL,NAMEBR,ADDRESBR,CITYBR,ZIPBR')
     if (record) {
@@ -79,11 +83,12 @@ async function findBankActivity(certificate, state, startDate, endDate) {
         ZIP: record.ZIPBR,
         date: record.YEAR + '-06-30',
         evidence: 'FDIC Summary of Deposits',
+        sourceUrl,
       }
     }
   }
 
-  const { record: event } = await findFdicEvidence('history', [
+  const { record: event, sourceUrl: historyUrl } = await findFdicEvidence('history', [
     certificateFilter,
     'OFF_PSTALP:' + state,
     'EFFDATE:[' + startDate + ' TO ' + endDate + ']',
@@ -98,10 +103,11 @@ async function findBankActivity(certificate, state, startDate, endDate) {
       ZIP: event.OFF_PZIP5,
       date: event.EFFDATE.slice(0, 10),
       evidence: event.CHANGECODE_DESC,
+      sourceUrl: historyUrl,
     }
   }
 
-  const { record: office, snapshotDate } = await findFdicEvidence('locations', [
+  const { record: office, snapshotDate, sourceUrl: locationsUrl } = await findFdicEvidence('locations', [
     certificateFilter, 'STALP:' + state,
   ], 'NAME,OFFNAME,ADDRESS,CITY,ZIP')
   if (office && startDate <= snapshotDate && snapshotDate <= endDate) {
@@ -113,6 +119,7 @@ async function findBankActivity(certificate, state, startDate, endDate) {
       ZIP: office.ZIP,
       date: snapshotDate,
       evidence: 'FDIC active office listing',
+      sourceUrl: locationsUrl,
     }
   }
 
@@ -175,9 +182,9 @@ app.post('/api/ask', limitQuestions, express.json({ limit: '4kb' }), async (req,
     const result = await searchBank(filters)
     if (result.error) return res.status(422).json({ error: result.error })
     const bank = result.institutions[0]
-    if (!bank) return res.json({ answer: 'I found no FDIC evidence for the selected bank, state, and dates.' })
+    if (!bank) return res.json({ answer: 'I found no FDIC evidence for the selected bank, state, and dates.', sources: [] })
 
-    res.json({ answer: await answerBankQuestion(question.trim(), filters, bank) })
+    res.json(await answerBankQuestion(question.trim(), filters, bank))
   } catch (error) {
     if (error.status === 429) {
       if (error.retryAfter) res.set('Retry-After', error.retryAfter)
