@@ -34,10 +34,12 @@ async function queryFdic(endpoint, filters, fields, limit = 1, offset = 0) {
 async function collectFdicRecords(endpoint, filters, fields, includeSnapshot = () => true) {
   const records = []
   const pageSize = 1000
+  let sourceUrl
   let snapshotDate
   let total
   do {
     const result = await queryFdic(endpoint, filters, fields, pageSize, records.length)
+    sourceUrl ??= result.sourceUrl
     const indexDate = result.meta.index?.createTimestamp
     if (records.length && indexDate?.slice(0, 10) !== snapshotDate) {
       throw new Error('FDIC dataset refreshed while retrieving branch records')
@@ -50,7 +52,7 @@ async function collectFdicRecords(endpoint, filters, fields, includeSnapshot = (
     }
     records.push(...result.data.map(({ data }) => data))
   } while (records.length < total)
-  return { records, snapshotDate }
+  return { records, snapshotDate, sourceUrl }
 }
 
 async function findFdicEvidence(endpoint, filters, fields) {
@@ -196,6 +198,7 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }) {
   if (startDate > endDate) return { institutions: [], total: 0 }
 
   const branches = new Map()
+  const sources = []
   function addBranch(id, { date, name, address, city, zip, opened, closed }) {
     const key = id > 0 ? String(id) : [address, city, zip, name]
       .map((value) => String(value ?? '').trim().toUpperCase()).join('|')
@@ -217,9 +220,10 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }) {
   const firstYear = Number(startDate.slice(0, 4)) + Number(startDate.slice(5) > '06-30')
   const lastYear = Number(endDate.slice(0, 4)) - Number(endDate.slice(5) < '06-30')
   if (firstYear <= lastYear) {
-    const { records } = await collectFdicRecords('sod', [
+    const { records, sourceUrl } = await collectFdicRecords('sod', [
       certificateFilter, 'STALPBR:' + state, 'YEAR:[' + firstYear + ' TO ' + lastYear + ']',
     ], 'UNINUMBR,YEAR,NAMEBR,ADDRESBR,CITYBR,ZIPBR')
+    if (records.length) sources.push({ id: 'sod', label: 'FDIC Summary of Deposits · Branch snapshots', url: sourceUrl })
     for (const row of records) {
       addBranch(row.UNINUMBR, {
         date: row.YEAR + '-06-30', name: row.NAMEBR, address: row.ADDRESBR, city: row.CITYBR, zip: row.ZIPBR,
@@ -227,10 +231,11 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }) {
     }
   }
 
-  const { records: events } = await collectFdicRecords('history', [
+  const { records: events, sourceUrl: historyUrl } = await collectFdicRecords('history', [
     certificateFilter, 'OFF_PSTALP:' + state,
     'EFFDATE:[' + startDate + ' TO ' + endDate + ']', 'CHANGECODE:(711 OR 721)',
   ], 'UNINUM,EFFDATE,CHANGECODE,OFF_NAME,OFF_PADDR,OFF_PCITY,OFF_PZIP5')
+  if (events.length) sources.push({ id: 'history', label: 'FDIC BankFind · Branch opening and closing records', url: historyUrl })
   for (const event of events) {
     const date = event.EFFDATE.slice(0, 10)
     addBranch(event.UNINUM, {
@@ -240,10 +245,11 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }) {
     })
   }
 
-  const { records: offices, snapshotDate } = await collectFdicRecords(
+  const { records: offices, snapshotDate, sourceUrl: locationsUrl } = await collectFdicRecords(
     'locations', [certificateFilter, 'STALP:' + state], 'UNINUM,OFFNAME,ADDRESS,CITY,ZIP',
     (date) => Boolean(date && startDate <= date && date <= endDate),
   )
+  if (offices.length) sources.push({ id: 'locations', label: 'FDIC BankFind · Active branch locations', url: locationsUrl })
   for (const office of offices) {
     addBranch(office.UNINUM, {
       date: snapshotDate, name: office.OFFNAME, address: office.ADDRESS, city: office.CITY, zip: office.ZIP,
@@ -254,6 +260,36 @@ async function searchAllBranches({ bankName = '', state, startDate, endDate }) {
   return {
     institutions: branchList.length ? [{ ...bank, branchState: state, branches: branchList }] : [],
     total: branchList.length ? 1 : 0,
+    sources,
+  }
+}
+
+async function answerMostBranchesByCity(filters) {
+  const result = await searchAllBranches(filters)
+  if (result.error) return result
+  const bank = result.institutions[0]
+  if (!bank) return { answer: 'I found no FDIC branch records for the selected bank, state, and dates.', sources: [] }
+
+  const counts = new Map()
+  for (const branch of bank.branches) {
+    const city = branch.city?.trim()
+    if (!city) continue
+    const key = city.toUpperCase()
+    const entry = counts.get(key)
+    counts.set(key, { city: entry?.city ?? city, count: (entry?.count ?? 0) + 1 })
+  }
+  const cities = [...counts.values()].sort((a, b) => b.count - a.count || a.city.localeCompare(b.city))
+  if (!cities.length) return { answer: 'The matching FDIC branch records did not include city names.', sources: result.sources }
+
+  const { count } = cities[0]
+  const leaders = cities.filter((city) => city.count === count).map((city) => city.city)
+  const summary = leaders.length === 1
+    ? leaders[0] + ' had the most matching branches (' + count + ').'
+    : new Intl.ListFormat('en-US').format(leaders) + ' tied for the most matching branches (' + count + ' each).'
+  return {
+    answer: 'For ' + bank.NAME + ' in ' + filters.state + ' from ' + filters.startDate + ' through ' + filters.endDate
+      + ', ' + summary + ' Each distinct branch is counted in its last recorded city within the date range.',
+    sources: result.sources,
   }
 }
 
@@ -301,7 +337,13 @@ app.post('/api/ask', limitQuestions, express.json({ limit: '4kb' }), async (req,
   if (error) return res.status(400).json({ error })
 
   try {
-    const openingQuestion = normalizeBankName(question).match(
+    const normalizedQuestion = normalizeBankName(question)
+    if (/^(?:in which city are most of (?:the )?(?:banks|branches) located|which city (?:has|had) the most (?:bank )?branches)\??$/.test(normalizedQuestion)) {
+      const result = await answerMostBranchesByCity(filters)
+      if (result.error) return res.status(422).json({ error: result.error })
+      return res.json(result)
+    }
+    const openingQuestion = normalizedQuestion.match(
       /^in which years (?:have|were) (?:(.+?) )?branches (?:been )?(?:established|opened)\??$/,
     )
     if (openingQuestion) {
