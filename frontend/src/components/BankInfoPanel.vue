@@ -1,34 +1,109 @@
 <script setup>
-import {ref} from 'vue'
-import stateNames from "@/assets/states.txt?raw"
+import { ref } from 'vue'
+import stateNames from '@/assets/states.txt?raw'
+import BankInfo from './BankInfo.vue'
 
+const earliestDate = '2010-01-01'
+const states = stateNames.trim().split(/\r?\n/).map((line) => line.split(' - '))
 const selectedState = ref('')
-const states = stateNames.split("\n")
+const startDate = ref('')
+const endDate = ref('')
+const institutions = ref([])
+const loading = ref(false)
+const error = ref('')
+const searched = ref(false)
 
+function fillExampleFilters() {
+  selectedState.value = 'GA'
+  startDate.value = '2010-01-01'
+  endDate.value = '2026-12-31'
+}
+
+async function search() {
+  if (loading.value) return
+  loading.value = true
+  error.value = ''
+  institutions.value = []
+  searched.value = false
+
+  try {
+    const params = new URLSearchParams({
+      state: selectedState.value,
+      startDate: startDate.value,
+      endDate: endDate.value,
+    })
+    const response = await fetch('/api/institutions?' + params)
+    if (!response.headers.get('content-type')?.includes('application/json')) {
+      if (response.status === 404) {
+        throw new Error('BankTrace API route was not found. Restart the Express server from the project root.')
+      }
+      throw new Error('Could not reach the BankTrace API. Check that Express is running on port 3000 and open the app through Vite.')
+    }
+    const result = await response.json()
+    if (!response.ok) throw new Error(result.error)
+
+    institutions.value = result.institutions
+    searched.value = true
+  } catch (cause) {
+    error.value = cause instanceof SyntaxError
+      ? 'Could not read the BankTrace API response.'
+      : cause.message || 'Could not load banks.'
+  } finally {
+    loading.value = false
+  }
+}
 </script>
 
 <template>
-    <div>
-        <h1>Banks</h1>
-        <form>
-            <label>Bank Name
-                <input type="search" placeholder="Enter a bank name">
-            </label>
-            <label>Select State
-                <select v-model="selectedState"> {{ selectedState }}
-                    <option v-for="state in states" :value="state" :key="state">{{ state }}</option>
-                </select>
-            </label>
-            <label>Start Date
-                <input id="search-start-date" type="date" min="2010-01-01">
-            </label>
-            <label>End Date
-                <input id="search-end-date" type="date" min="2026-01-01">
-            </label>
-        </form>
+  <section id="banks-panel" aria-labelledby="banks-heading">
+    <h1 id="banks-heading">Wells Fargo branch activity</h1>
+    <form id="filter" @submit.prevent="search()">
+      <label>
+        Branch state
+        <select v-model="selectedState" required>
+          <option value="" disabled>Select a state</option>
+          <option v-for="[code, name] in states" :key="code" :value="code">{{ name }}</option>
+        </select>
+      </label>
+      <label>
+        Start date
+        <input v-model="startDate" type="date" :min="earliestDate" :max="endDate || undefined" required>
+      </label>
+      <label>
+        End date
+        <input v-model="endDate" type="date" :min="startDate || earliestDate" required>
+      </label>
+      <button type="submit" :disabled="loading">Search</button>
+      <button type="button" @click="fillExampleFilters">Fill Wells Fargo example</button>
+    </form>
 
+    <div id="results" :aria-busy="loading">
+      <p v-if="loading" role="status">Loading FDIC records…</p>
+      <p v-if="error" role="alert">{{ error }}</p>
+      <p v-if="searched && !institutions.length">
+        No FDIC evidence of Wells Fargo branch activity was found for these dates.
+      </p>
+      <template v-if="institutions.length">
+        <BankInfo v-for="institution in institutions" :key="institution.CERT" :record="institution" />
+      </template>
     </div>
+  </section>
 </template>
 
 <style scoped>
+form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 1rem;
+}
+
+label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+li + li {
+  margin-top: 0.75rem;
+}
 </style>
