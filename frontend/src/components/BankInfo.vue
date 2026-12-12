@@ -34,7 +34,7 @@ const branchLocality = computed(() => {
     </dl>
     <p v-if="record.activity">
       <span v-if="record.activity.OFFICE">{{ record.activity.OFFICE }} · </span>
-      {{ record.activity.evidence }} · {{ record.activity.date }}
+      {{ record.activity.date }}
     </p>
   </article>
 </template>

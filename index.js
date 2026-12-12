@@ -3,6 +3,7 @@ const app = express()
 const wellsFargoCertificate = 3511
 const institutionFields = 'NAME,CERT,ESTYMD,ENDEFYMD,ACTIVE'
 const bankNameLookupLimit = 10
+const { answerBankQuestion, limitQuestions, questionError } = require('./bank-questions')
 
 function isValidDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
@@ -118,31 +119,40 @@ async function findBankActivity(certificate, state, startDate, endDate) {
   return null
 }
 
-app.get('/api/institutions', async (req, res) => {
-  const { bankName = '', state, startDate, endDate } = req.query
+function filterError({ bankName = '', state, startDate, endDate }) {
   if (typeof bankName !== 'string' || bankName.length > 150) {
-    return res.status(400).json({ error: 'Enter a bank name of up to 150 characters.' })
+    return 'Enter a bank name of up to 150 characters.'
   }
   if (typeof state !== 'string' || !/^[A-Z]{2}$/.test(state)) {
-    return res.status(400).json({ error: 'Select a state.' })
+    return 'Select a state.'
   }
   if (!isValidDate(startDate) || !isValidDate(endDate) || startDate < '2010-01-01' || endDate < startDate) {
-    return res.status(400).json({ error: 'Choose a valid date range starting on or after January 1, 2010.' })
+    return 'Choose a valid date range starting on or after January 1, 2010.'
   }
+}
 
+async function searchBank({ bankName = '', state, startDate, endDate }) {
+  const match = await resolveBank(bankName)
+  if (match.error) return match
+
+  const activity = await findBankActivity(match.certificate, state, startDate, endDate)
+  if (!activity) return { institutions: [], total: 0 }
+
+  const bank = match.bank ?? (await findFdicEvidence(
+    'institutions', ['CERT:' + match.certificate], institutionFields,
+  )).record
+  if (!bank) throw new Error('FDIC did not return the matched institution record')
+
+  return { institutions: [{ ...bank, activity: { ...activity, state } }], total: 1 }
+}
+
+app.get('/api/institutions', async (req, res) => {
+  const error = filterError(req.query)
+  if (error) return res.status(400).json({ error })
   try {
-    const match = await resolveBank(bankName)
-    if (match.error) return res.status(422).json({ error: match.error })
-
-    const activity = await findBankActivity(match.certificate, state, startDate, endDate)
-    if (!activity) return res.json({ institutions: [], total: 0 })
-
-    const bank = match.bank ?? (await findFdicEvidence(
-      'institutions', ['CERT:' + match.certificate], institutionFields,
-    )).record
-    if (!bank) throw new Error('FDIC did not return the matched institution record')
-
-    res.json({ institutions: [{ ...bank, activity: { ...activity, state } }], total: 1 })
+    const result = await searchBank(req.query)
+    if (result.error) return res.status(422).json({ error: result.error })
+    res.json(result)
   } catch (error) {
     if (error.status === 429) {
       if (error.retryAfter) res.set('Retry-After', error.retryAfter)
@@ -151,6 +161,35 @@ app.get('/api/institutions', async (req, res) => {
     console.error('FDIC activity request failed:', error.message)
     res.status(502).json({ error: 'Could not load FDIC records. Please try again.' })
   }
+})
+
+app.post('/api/ask', limitQuestions, express.json({ limit: '4kb' }), async (req, res) => {
+  const { question, filters } = req.body ?? {}
+  const error = questionError(question) || filterError(filters ?? {})
+  if (error) return res.status(400).json({ error })
+  if (!process.env.GEMINI_API_KEY) {
+    return res.status(503).json({ error: 'The AI panel needs a Gemini API key configured on the server.' })
+  }
+
+  try {
+    const result = await searchBank(filters)
+    if (result.error) return res.status(422).json({ error: result.error })
+    const bank = result.institutions[0]
+    if (!bank) return res.json({ answer: 'I found no FDIC evidence for the selected bank, state, and dates.' })
+
+    res.json({ answer: await answerBankQuestion(question.trim(), filters, bank) })
+  } catch (error) {
+    if (error.status === 429) {
+      if (error.retryAfter) res.set('Retry-After', error.retryAfter)
+      return res.status(429).json({ error: 'A data provider is limiting requests. Wait before trying again.' })
+    }
+    console.error('Bank question failed:', error.message)
+    res.status(502).json({ error: 'Could not answer the question right now. Please try again.' })
+  }
+}, (error, req, res, next) => {
+  if (error.type === 'entity.too.large') return res.status(413).json({ error: 'The request is too large.' })
+  if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Send a valid JSON request.' })
+  next(error)
 })
 
 const port = Number(process.env.PORT || 3000)

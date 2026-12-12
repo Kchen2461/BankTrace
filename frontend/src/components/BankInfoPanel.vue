@@ -3,6 +3,8 @@ import { ref } from 'vue'
 import stateNames from '@/assets/states.txt?raw'
 import BankInfo from './BankInfo.vue'
 
+const emit = defineEmits(['search-context'])
+
 const earliestDate = '2010-01-01'
 const states = stateNames.trim().split(/\r?\n/).map((line) => line.split(' - '))
 const bankName = ref('')
@@ -27,14 +29,16 @@ async function search() {
   error.value = ''
   institutions.value = []
   searched.value = false
+  emit('search-context', null)
 
   try {
-    const params = new URLSearchParams({
+    const filters = {
       bankName: bankName.value.trim(),
       state: selectedState.value,
       startDate: startDate.value,
       endDate: endDate.value,
-    })
+    }
+    const params = new URLSearchParams(filters)
     const response = await fetch('/api/institutions?' + params)
     if (!response.headers.get('content-type')?.includes('application/json')) {
       if (response.status === 404) {
@@ -47,6 +51,7 @@ async function search() {
 
     institutions.value = result.institutions
     searched.value = true
+    if (institutions.value.length) emit('search-context', filters)
   } catch (cause) {
     error.value = cause instanceof SyntaxError
       ? 'Could not read the BankTrace API response.'
