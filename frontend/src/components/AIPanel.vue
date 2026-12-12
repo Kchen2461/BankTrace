@@ -53,10 +53,10 @@ async function ask() {
 </script>
 
 <template>
-  <section aria-labelledby="ask-heading">
+  <section class="panel archive" aria-labelledby="ask-heading">
     <h2 id="ask-heading">Ask the archive</h2>
-    <p v-if="!filters" id="ask-help">Search for a bank above to ask about its FDIC records.</p>
-    <p v-else id="ask-help">
+    <p v-if="!filters" id="ask-help" class="hint">Search for a bank above to ask about its FDIC records.</p>
+    <p v-else id="ask-help" class="hint">
       Ask about {{ filters.bankName || 'Wells Fargo' }} in {{ filters.state }},
       {{ filters.startDate }} to {{ filters.endDate }}.
     </p>
@@ -72,12 +72,12 @@ async function ask() {
         required
         :disabled="!filters || loading"
       ></textarea>
-      <button type="submit" :disabled="!filters || loading || !question.trim()">Ask</button>
+      <button class="button" type="submit" :disabled="!filters || loading || !question.trim()">Ask</button>
     </form>
-    <p v-if="loading" role="status">Looking up FDIC records…</p>
-    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="loading" class="notice" role="status">Looking up FDIC records…</p>
+    <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
     <p v-if="answer" class="answer" role="status">{{ answer }}</p>
-    <section v-if="sources.length" aria-labelledby="answer-sources-heading">
+    <section v-if="sources.length" class="sources" aria-labelledby="answer-sources-heading">
       <h3 id="answer-sources-heading">Sources</h3>
       <ul>
         <li v-for="source in sources" :key="source.id">
@@ -89,10 +89,26 @@ async function ask() {
 </template>
 
 <style scoped>
-form {
+.archive, form {
   display: grid;
-  gap: 0.5rem;
-  max-width: 38rem;
+  gap: 0.75rem;
+}
+
+form {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  max-width: 56rem;
+}
+
+label {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+textarea {
+  resize: vertical;
 }
 
 button {
@@ -100,6 +116,41 @@ button {
 }
 
 .answer {
+  max-width: 78ch;
+  padding: 0.9rem 1rem;
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 0.35rem;
+  background: var(--field);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sources h3 {
+  font-size: 0.95rem;
+}
+
+.sources ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sources a {
+  display: block;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  background: var(--surface);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 30rem) {
+  form {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

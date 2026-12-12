@@ -67,14 +67,14 @@ async function search() {
 </script>
 
 <template>
-  <section id="banks-panel" aria-labelledby="banks-heading">
+  <section id="banks-panel" class="panel bank-panel" aria-labelledby="banks-heading">
     <h1 id="banks-heading">Bank branch activity</h1>
     <form id="filter" @submit.prevent="search()">
-      <label>
+      <label class="full-width">
         Bank name
         <input v-model="bankName" type="search" placeholder="Defaults to Wells Fargo" maxlength="150">
       </label>
-      <label>
+      <label class="full-width">
         Branch state
         <select v-model="selectedState" required>
           <option value="" disabled>Select a state</option>
@@ -89,14 +89,16 @@ async function search() {
         End date
         <input v-model="endDate" type="date" :min="startDate || earliestDate" required>
       </label>
-      <button type="submit" :disabled="loading">Search</button>
-      <button type="button" @click="fillExampleFilters">Fill Wells Fargo example</button>
+      <div class="filter-actions full-width">
+        <button class="button" type="submit" :disabled="loading">Search</button>
+        <button class="button button--secondary" type="button" @click="fillExampleFilters">Fill Wells Fargo example</button>
+      </div>
     </form>
 
     <div id="results" :aria-busy="loading">
-      <p v-if="loading" role="status">Loading FDIC records…</p>
-      <p v-if="error" role="alert">{{ error }}</p>
-      <p v-if="searched && !institutions.length">
+      <p v-if="loading" class="notice" role="status">Loading FDIC records…</p>
+      <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
+      <p v-if="searched && !institutions.length" class="notice">
         No FDIC evidence of branch activity was found for this bank, state, and date range.
       </p>
       <template v-if="institutions.length">
@@ -112,19 +114,34 @@ async function search() {
 </template>
 
 <style scoped>
+.bank-panel, #results, form {
+  display: grid;
+  gap: 0.9rem;
+}
+
 form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.full-width {
+  grid-column: 1 / -1;
+}
+
+.filter-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: end;
-  gap: 1rem;
+  gap: 0.55rem;
+}
+
+#results:empty {
+  display: none;
 }
 
 label {
   display: grid;
-  gap: 0.25rem;
-}
-
-li + li {
-  margin-top: 0.75rem;
+  gap: 0.32rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 </style>

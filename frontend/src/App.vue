@@ -18,7 +18,7 @@ function setMapResults(institution) {
 
 <template>
   <Header></Header>
-  <main>
+  <main class="frame workspace">
     <div class="branch-explorer">
       <BankInfoPanel
         @search-context="searchFilters = $event"
@@ -39,9 +39,20 @@ function setMapResults(institution) {
   align-items: start;
 }
 
+.workspace {
+  display: grid;
+  gap: 1.25rem;
+  padding-block: clamp(1rem, 3vw, 2rem) 3rem;
+}
+
 @media (min-width: 58rem) {
   .branch-explorer {
-    grid-template-columns: minmax(18rem, 2fr) minmax(0, 3fr);
+    grid-template-columns: minmax(19rem, 1fr) minmax(0, 2fr);
+  }
+
+  .branch-explorer > :last-child {
+    position: sticky;
+    top: 1.25rem;
   }
 }
 </style>

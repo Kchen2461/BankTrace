@@ -201,10 +201,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="bank-map" aria-labelledby="bank-map-heading">
+  <section class="panel bank-map" aria-labelledby="bank-map-heading">
     <div class="map-heading">
       <h2 id="bank-map-heading">{{ stateName ? stateName + ' branch map' : 'Branch map' }}</h2>
-      <button v-if="stateName" type="button" @click="focusState">Reset map view</button>
+      <button v-if="stateName" class="button button--secondary" type="button" @click="focusState">Reset map view</button>
     </div>
     <div class="timeline">
       <div class="timeline-heading">
@@ -219,35 +219,39 @@ onBeforeUnmount(() => {
       </div>
       <input
         id="branch-timeline"
-        v-model.number="timelineValue"
         type="range"
         :min="limits.min"
         :max="limits.max"
+        :value="timelineValue"
         :disabled="limits.min === limits.max"
         :aria-valuetext="periodLabel"
+        @input="timelineValue = $event.target.valueAsNumber"
       >
       <output v-if="period" for="branch-timeline">{{ periodLabel }}</output>
-      <p v-else-if="matchingInstitution">Restart the BankTrace backend and search again to load timeline data.</p>
-      <p v-else>Run a bank search to enable the timeline.</p>
+      <p v-else-if="matchingInstitution" class="hint">Restart the BankTrace backend and search again to load timeline data.</p>
+      <p v-else class="hint">Run a bank search to enable the timeline.</p>
     </div>
     <div ref="mapContainer" class="map" role="region" aria-label="Interactive bank branch map"></div>
-    <p v-if="tilesUnavailable" role="status">Some basemap tiles are unavailable.</p>
-    <div v-if="period">
+    <p v-if="tilesUnavailable" class="notice" role="status">Some basemap tiles are unavailable.</p>
+    <div v-if="period" class="map-summary">
       <div class="legend" aria-label="Map marker legend">
-        <span>• Observed</span><span>+ Opened</span><span>× Closed</span>
+        <span><b class="legend-marker" aria-hidden="true">•</b> Observed</span>
+        <span><b class="legend-marker branch-pin--opened" aria-hidden="true">+</b> Opened</span>
+        <span><b class="legend-marker branch-pin--closed" aria-hidden="true">×</b> Closed</span>
       </div>
-      <p role="status">
+      <p class="hint" role="status">
         {{ plotted.pins.length }} mapped {{ plotted.pins.length === 1 ? 'branch' : 'branches' }}.
         <span v-if="plotted.missing">{{ plotted.missing }} without usable coordinates for this period.</span>
       </p>
-      <p class="coverage">The timeline uses dated FDIC records. Coverage between observations is approximate.</p>
+      <p class="hint">The timeline uses dated FDIC records. Coverage between observations is approximate.</p>
     </div>
   </section>
 </template>
 
 <style scoped>
 .bank-map {
-  margin-block: 1.5rem;
+  display: grid;
+  gap: 0.85rem;
 }
 
 .map-heading,
@@ -261,15 +265,36 @@ onBeforeUnmount(() => {
 }
 
 .map {
-  height: clamp(19rem, 55vh, 34rem);
-  background: #e9f0f3;
-  border: 1px solid #7796a6;
-  border-radius: 0.5rem;
+  height: clamp(19rem, 48vh, 34rem);
+  background: #e1eaef;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
   isolation: isolate;
 }
 
 .timeline {
-  margin-block: 0.75rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--field);
+}
+
+.timeline-heading {
+  font-size: 0.88rem;
+  font-weight: 650;
+}
+
+.timeline-heading label:last-child {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--muted);
+}
+
+.timeline-heading select {
+  width: auto;
+  padding-block: 0.25rem;
+  background: var(--surface);
 }
 
 .timeline input {
@@ -278,13 +303,40 @@ onBeforeUnmount(() => {
   margin: 0.5rem 0;
 }
 
-.legend {
-  justify-content: flex-start;
-  margin-top: 0.5rem;
+.timeline output {
+  color: var(--accent);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
 }
 
-.coverage {
-  font-size: 0.9rem;
+.map-summary {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.legend {
+  justify-content: flex-start;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.legend-marker {
+  display: inline-grid;
+  width: 1.1rem;
+  aspect-ratio: 1;
+  place-items: center;
+  border-radius: 50%;
+  background: #1f567f;
+  color: white;
+}
+
+.map :deep(.leaflet-popup-content) {
+  line-height: 1.55;
+}
+
+.map :deep(.leaflet-marker-icon:focus-visible) {
+  outline: 3px solid #122838;
+  outline-offset: 3px;
 }
 
 .map :deep(.branch-pin) {
@@ -312,11 +364,13 @@ onBeforeUnmount(() => {
   content: '';
 }
 
-.map :deep(.branch-pin--opened) {
+.map :deep(.branch-pin--opened),
+.legend-marker.branch-pin--opened {
   background: #146340;
 }
 
-.map :deep(.branch-pin--closed) {
+.map :deep(.branch-pin--closed),
+.legend-marker.branch-pin--closed {
   background: #9f3029;
 }
 </style>
