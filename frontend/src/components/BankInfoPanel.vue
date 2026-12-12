@@ -3,7 +3,7 @@ import { ref, watch } from 'vue'
 import stateNames from '@/assets/states.txt?raw'
 import BankInfo from './BankInfo.vue'
 
-const emit = defineEmits(['search-context', 'state-changed', 'map-results'])
+const emit = defineEmits(['search-context', 'state-changed', 'map-results', 'branch-selected'])
 
 const earliestDate = '2010-01-01'
 const states = stateNames.trim().split(/\r?\n/).map((line) => line.split(' - '))
@@ -100,7 +100,12 @@ async function search() {
         No FDIC evidence of branch activity was found for this bank, state, and date range.
       </p>
       <template v-if="institutions.length">
-        <BankInfo v-for="institution in institutions" :key="institution.CERT" :record="institution" />
+        <BankInfo
+          v-for="institution in institutions"
+          :key="institution.CERT"
+          :record="institution"
+          @branch-selected="emit('branch-selected', $event)"
+        />
       </template>
     </div>
   </section>

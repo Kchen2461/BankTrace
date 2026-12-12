@@ -8,6 +8,12 @@ import AIPanel from "@/components/AIPanel.vue";
 const searchFilters = ref(null)
 const selectedState = ref('')
 const mapInstitution = ref(null)
+const branchFocus = ref(null)
+
+function setMapResults(institution) {
+  mapInstitution.value = institution
+  branchFocus.value = null
+}
 </script>
 
 <template>
@@ -17,9 +23,10 @@ const mapInstitution = ref(null)
       <BankInfoPanel
         @search-context="searchFilters = $event"
         @state-changed="selectedState = $event"
-        @map-results="mapInstitution = $event"
+        @map-results="setMapResults"
+        @branch-selected="branchFocus = { id: $event }"
       />
-      <BankMapPanel :state="selectedState" :institution="mapInstitution" />
+      <BankMapPanel :state="selectedState" :institution="mapInstitution" :branch-focus="branchFocus" />
     </div>
     <AIPanel :filters="searchFilters" />
   </main>

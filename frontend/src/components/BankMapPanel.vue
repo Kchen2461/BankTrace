@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import L from 'leaflet'
 import { feature } from 'topojson-client'
 import atlas from 'us-atlas/states-10m.json'
@@ -9,6 +9,7 @@ import 'leaflet/dist/leaflet.css'
 const props = defineProps({
   state: { type: String, default: '' },
   institution: { type: Object, default: null },
+  branchFocus: { type: Object, default: null },
 })
 
 const names = new Map(stateNames.trim().split(/\r?\n/).map((line) => line.split(' - ')))
@@ -96,6 +97,7 @@ let map
 let boundaryLayer
 let markerLayer
 let resizeObserver
+const markersByBranch = new Map()
 
 function focusState() {
   if (!map) return
@@ -120,6 +122,7 @@ function wrapLongitude(lng) {
 function renderPins() {
   if (!markerLayer) return
   markerLayer.clearLayers()
+  markersByBranch.clear()
   for (const { branch, position, status } of plotted.value.pins) {
     const name = position.name || branch.name || 'Branch'
     const content = document.createElement('div')
@@ -133,16 +136,40 @@ function renderPins() {
       content.append(document.createElement('br'), status === 'closed' ? 'Closed ' + branch.closed : 'Opened ' + branch.opened)
     }
 
-    L.marker([position.lat, wrapLongitude(position.lng)], {
+    const marker = L.marker([position.lat, wrapLongitude(position.lng)], {
       title: name,
       icon: L.divIcon({
         className: 'branch-pin branch-pin--' + status,
         html: status === 'closed' ? '×' : status === 'opened' ? '+' : '•',
-        iconSize: [22, 22],
-        iconAnchor: [11, 11],
+        iconSize: [26, 26],
+        iconAnchor: [13, 30],
+        popupAnchor: [0, -27],
       }),
     }).bindPopup(content).addTo(markerLayer)
+    marker.on('click', () => zoomToBranch(marker))
+    markersByBranch.set(branch.id, marker)
   }
+}
+
+function zoomToBranch(marker) {
+  map.setView(marker.getLatLng(), Math.max(map.getZoom(), 14), { animate: false })
+  marker.openPopup()
+}
+
+async function showBranch(id) {
+  const branch = matchingInstitution.value?.branches.find((item) => item.id === id)
+  const latestPosition = branch?.positions?.at(-1)
+  if (!map || !latestPosition) return
+  if (!markersByBranch.has(id)) {
+    timelineValue.value = granularity.value === 'year'
+      ? Number(latestPosition.date.slice(0, 4))
+      : monthIndex(latestPosition.date)
+    await nextTick()
+  }
+  const marker = markersByBranch.get(id)
+  if (!marker) return
+  mapContainer.value.scrollIntoView({ block: 'nearest' })
+  zoomToBranch(marker)
 }
 
 onMounted(() => {
@@ -164,6 +191,9 @@ onMounted(() => {
 
 watch(() => props.state, focusState)
 watch(plotted, renderPins)
+watch(() => props.branchFocus, (selection) => {
+  if (selection) showBranch(selection.id)
+}, { flush: 'post' })
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   map?.remove()
@@ -176,15 +206,12 @@ onBeforeUnmount(() => {
       <h2 id="bank-map-heading">{{ stateName ? stateName + ' branch map' : 'Branch map' }}</h2>
       <button v-if="stateName" type="button" @click="focusState">Reset map view</button>
     </div>
-    <div ref="mapContainer" class="map" role="region" aria-label="Interactive bank branch map"></div>
-    <p v-if="tilesUnavailable" role="status">Some basemap tiles are unavailable.</p>
-
-    <div v-if="period" class="timeline">
+    <div class="timeline">
       <div class="timeline-heading">
         <label for="branch-timeline">Branch timeline</label>
         <label>
           View by
-          <select v-model="granularity">
+          <select v-model="granularity" :disabled="!period">
             <option value="month">Month</option>
             <option value="year">Year</option>
           </select>
@@ -199,7 +226,13 @@ onBeforeUnmount(() => {
         :disabled="limits.min === limits.max"
         :aria-valuetext="periodLabel"
       >
-      <output for="branch-timeline">{{ periodLabel }}</output>
+      <output v-if="period" for="branch-timeline">{{ periodLabel }}</output>
+      <p v-else-if="matchingInstitution">Restart the BankTrace backend and search again to load timeline data.</p>
+      <p v-else>Run a bank search to enable the timeline.</p>
+    </div>
+    <div ref="mapContainer" class="map" role="region" aria-label="Interactive bank branch map"></div>
+    <p v-if="tilesUnavailable" role="status">Some basemap tiles are unavailable.</p>
+    <div v-if="period">
       <div class="legend" aria-label="Map marker legend">
         <span>• Observed</span><span>+ Opened</span><span>× Closed</span>
       </div>
@@ -209,7 +242,6 @@ onBeforeUnmount(() => {
       </p>
       <p class="coverage">The timeline uses dated FDIC records. Coverage between observations is approximate.</p>
     </div>
-    <p v-else>Search for a bank in this state to see its branch timeline.</p>
   </section>
 </template>
 
@@ -237,7 +269,7 @@ onBeforeUnmount(() => {
 }
 
 .timeline {
-  margin-top: 0.75rem;
+  margin-block: 0.75rem;
 }
 
 .timeline input {
@@ -258,13 +290,26 @@ onBeforeUnmount(() => {
 .map :deep(.branch-pin) {
   box-sizing: border-box;
   text-align: center;
-  line-height: 18px;
+  line-height: 22px;
   border: 2px solid white;
   border-radius: 50%;
   background: #1f567f;
   color: white;
   font-size: 16px;
   font-weight: bold;
+}
+
+.map :deep(.branch-pin)::after {
+  position: absolute;
+  top: 21px;
+  left: 6px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid white;
+  border-bottom: 2px solid white;
+  background: inherit;
+  transform: rotate(45deg);
+  content: '';
 }
 
 .map :deep(.branch-pin--opened) {

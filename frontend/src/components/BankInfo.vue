@@ -9,6 +9,7 @@ defineProps({
 })
 
 const visibleBranches = ref(10)
+const emit = defineEmits(['branch-selected'])
 </script>
 
 <template>
@@ -30,7 +31,11 @@ const visibleBranches = ref(10)
     </p>
     <ul>
       <li v-for="branch in record.branches.slice(0, visibleBranches)" :key="branch.id">
-        <strong>{{ branch.name || 'Branch name unavailable' }}</strong>
+        <button v-if="branch.positions?.length" class="branch-link" type="button" @click="emit('branch-selected', branch.id)">
+          {{ branch.name || 'Unnamed branch' }}
+          <span class="visually-hidden"> (show on map)</span>
+        </button>
+        <strong v-else>{{ branch.name || 'Branch name unavailable' }}</strong>
         <div>{{ branch.address || 'Street address unavailable' }}</div>
         <div>{{ [[branch.city, record.branchState].filter(Boolean).join(', '), branch.zip].filter(Boolean).join(' ') }}</div>
         <div v-if="branch.opened">Opened {{ branch.opened }}</div>
@@ -67,5 +72,24 @@ dd {
 
 li + li {
   margin-top: 0.75rem;
+}
+
+.branch-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 </style>
