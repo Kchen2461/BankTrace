@@ -1,17 +1,14 @@
 <script setup>
-import { computed } from 'vue'
+import { ref } from 'vue'
 
-const props = defineProps({
+defineProps({
   record: {
     type: Object,
     required: true,
   },
 })
 
-const branchLocality = computed(() => {
-  const { CITY, state, ZIP } = props.record.activity ?? {}
-  return [[CITY, state].filter(Boolean).join(', '), ZIP].filter(Boolean).join(' ')
-})
+const visibleBranches = ref(10)
 </script>
 
 <template>
@@ -20,11 +17,6 @@ const branchLocality = computed(() => {
     <dl>
       <dt>FDIC certificate number</dt>
       <dd>{{ record.CERT ?? 'Unavailable' }}</dd>
-      <dt>Branch address</dt>
-      <dd>
-        <div>{{ record.activity?.ADDRESS || 'Street address unavailable' }}</div>
-        <div v-if="branchLocality">{{ branchLocality }}</div>
-      </dd>
       <dt>Established</dt>
       <dd>{{ record.ESTYMD || 'Unavailable' }}</dd>
       <template v-if="String(record.ACTIVE) === '0' && record.ENDEFYMD && !record.ENDEFYMD.includes('9999')">
@@ -32,10 +24,22 @@ const branchLocality = computed(() => {
         <dd>{{ record.ENDEFYMD }}</dd>
       </template>
     </dl>
-    <p v-if="record.activity">
-      <span v-if="record.activity.OFFICE">{{ record.activity.OFFICE }} · </span>
-      {{ record.activity.date }}
+    <h3>Branches in {{ record.branchState }}</h3>
+    <p role="status">
+      Showing {{ Math.min(visibleBranches, record.branches.length) }} of {{ record.branches.length }} branches found in FDIC records.
     </p>
+    <ul>
+      <li v-for="branch in record.branches.slice(0, visibleBranches)" :key="branch.id">
+        <strong>{{ branch.name || 'Branch name unavailable' }}</strong>
+        <div>{{ branch.address || 'Street address unavailable' }}</div>
+        <div>{{ [[branch.city, record.branchState].filter(Boolean).join(', '), branch.zip].filter(Boolean).join(' ') }}</div>
+        <div v-if="branch.opened">Opened {{ branch.opened }}</div>
+        <div v-if="branch.closed">Closed {{ branch.closed }}</div>
+      </li>
+    </ul>
+    <button v-if="visibleBranches < record.branches.length" type="button" @click="visibleBranches += 10">
+      Show more branches
+    </button>
   </article>
 </template>
 
@@ -59,5 +63,9 @@ dl {
 
 dd {
   margin: 0;
+}
+
+li + li {
+  margin-top: 0.75rem;
 }
 </style>

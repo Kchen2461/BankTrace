@@ -11,12 +11,13 @@ function isValidDate(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
-async function queryFdic(endpoint, filters, fields, limit = 1) {
+async function queryFdic(endpoint, filters, fields, limit = 1, offset = 0) {
   const url = new URL('https://api.fdic.gov/banks/' + endpoint)
   url.search = new URLSearchParams({
     filters: filters.join(' AND '),
     fields,
     limit: String(limit),
+    offset: String(offset),
     format: 'json',
   })
 
@@ -28,6 +29,28 @@ async function queryFdic(endpoint, filters, fields, limit = 1) {
     throw error
   }
   return { ...await response.json(), sourceUrl: url.href }
+}
+
+async function collectFdicRecords(endpoint, filters, fields, includeSnapshot = () => true) {
+  const records = []
+  const pageSize = 1000
+  let snapshotDate
+  let total
+  do {
+    const result = await queryFdic(endpoint, filters, fields, pageSize, records.length)
+    const indexDate = result.meta.index?.createTimestamp
+    if (records.length && indexDate?.slice(0, 10) !== snapshotDate) {
+      throw new Error('FDIC dataset refreshed while retrieving branch records')
+    }
+    snapshotDate = indexDate?.slice(0, 10)
+    if (!includeSnapshot(snapshotDate)) return { records: [], snapshotDate }
+    total = result.meta.total
+    if (!result.data.length && records.length < total) {
+      throw new Error('FDIC returned an incomplete page of branch records')
+    }
+    records.push(...result.data.map(({ data }) => data))
+  } while (records.length < total)
+  return { records, snapshotDate }
 }
 
 async function findFdicEvidence(endpoint, filters, fields) {
@@ -153,6 +176,87 @@ async function searchBank({ bankName = '', state, startDate, endDate }) {
   return { institutions: [{ ...bank, activity: { ...activity, state } }], total: 1 }
 }
 
+function institutionDate(value) {
+  const parts = value?.match(/^(\d{2})\/(\d{2})\/(\d{4})$/)
+  return parts ? parts[3] + '-' + parts[1] + '-' + parts[2] : value?.slice(0, 10)
+}
+
+async function searchAllBranches({ bankName = '', state, startDate, endDate }) {
+  const match = await resolveBank(bankName)
+  if (match.error) return match
+
+  const certificateFilter = 'CERT:' + match.certificate
+  const bank = match.bank ?? (await findFdicEvidence('institutions', [certificateFilter], institutionFields)).record
+  if (!bank) throw new Error('FDIC did not return the matched institution record')
+
+  const established = institutionDate(bank.ESTYMD)
+  const closed = String(bank.ACTIVE) === '0' ? institutionDate(bank.ENDEFYMD) : undefined
+  if (established && established > startDate) startDate = established
+  if (closed && closed < endDate) endDate = closed
+  if (startDate > endDate) return { institutions: [], total: 0 }
+
+  const branches = new Map()
+  function addBranch(id, { date, name, address, city, zip, opened, closed }) {
+    const key = id > 0 ? String(id) : [address, city, zip, name]
+      .map((value) => String(value ?? '').trim().toUpperCase()).join('|')
+    const previous = branches.get(key)
+    const latest = !previous || date >= previous.lastSeen
+    branches.set(key, {
+      id: key,
+      name: (latest && name) || previous?.name,
+      address: (latest && address) || previous?.address,
+      city: (latest && city) || previous?.city,
+      zip: (latest && zip) || previous?.zip,
+      firstSeen: !previous || date < previous.firstSeen ? date : previous.firstSeen,
+      lastSeen: latest ? date : previous.lastSeen,
+      opened: opened || previous?.opened,
+      closed: closed || previous?.closed,
+    })
+  }
+
+  const firstYear = Number(startDate.slice(0, 4)) + Number(startDate.slice(5) > '06-30')
+  const lastYear = Number(endDate.slice(0, 4)) - Number(endDate.slice(5) < '06-30')
+  if (firstYear <= lastYear) {
+    const { records } = await collectFdicRecords('sod', [
+      certificateFilter, 'STALPBR:' + state, 'YEAR:[' + firstYear + ' TO ' + lastYear + ']',
+    ], 'UNINUMBR,YEAR,NAMEBR,ADDRESBR,CITYBR,ZIPBR')
+    for (const row of records) {
+      addBranch(row.UNINUMBR, {
+        date: row.YEAR + '-06-30', name: row.NAMEBR, address: row.ADDRESBR, city: row.CITYBR, zip: row.ZIPBR,
+      })
+    }
+  }
+
+  const { records: events } = await collectFdicRecords('history', [
+    certificateFilter, 'OFF_PSTALP:' + state,
+    'EFFDATE:[' + startDate + ' TO ' + endDate + ']', 'CHANGECODE:(711 OR 721)',
+  ], 'UNINUM,EFFDATE,CHANGECODE,OFF_NAME,OFF_PADDR,OFF_PCITY,OFF_PZIP5')
+  for (const event of events) {
+    const date = event.EFFDATE.slice(0, 10)
+    addBranch(event.UNINUM, {
+      date, name: event.OFF_NAME, address: event.OFF_PADDR, city: event.OFF_PCITY, zip: event.OFF_PZIP5,
+      opened: Number(event.CHANGECODE) === 711 ? date : undefined,
+      closed: Number(event.CHANGECODE) === 721 ? date : undefined,
+    })
+  }
+
+  const { records: offices, snapshotDate } = await collectFdicRecords(
+    'locations', [certificateFilter, 'STALP:' + state], 'UNINUM,OFFNAME,ADDRESS,CITY,ZIP',
+    (date) => Boolean(date && startDate <= date && date <= endDate),
+  )
+  for (const office of offices) {
+    addBranch(office.UNINUM, {
+      date: snapshotDate, name: office.OFFNAME, address: office.ADDRESS, city: office.CITY, zip: office.ZIP,
+    })
+  }
+
+  const branchList = [...branches.values()].sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''))
+  return {
+    institutions: branchList.length ? [{ ...bank, branchState: state, branches: branchList }] : [],
+    total: branchList.length ? 1 : 0,
+  }
+}
+
 async function branchOpeningYears({ bankName = '', state, startDate, endDate }) {
   const match = await resolveBank(bankName)
   if (match.error) return match
@@ -178,7 +282,7 @@ app.get('/api/institutions', async (req, res) => {
   const error = filterError(req.query)
   if (error) return res.status(400).json({ error })
   try {
-    const result = await searchBank(req.query)
+    const result = await searchAllBranches(req.query)
     if (result.error) return res.status(422).json({ error: result.error })
     res.json(result)
   } catch (error) {
