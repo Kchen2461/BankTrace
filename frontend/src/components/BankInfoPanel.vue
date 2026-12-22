@@ -1,6 +1,7 @@
 <script setup>
 import {ref} from 'vue'
 import stateNames from "@/assets/states.txt?raw"
+import BankInfoResults from './BankInfoResults.vue';
 
 const selectedState = ref('')
 const states = stateNames.split("\n")
@@ -9,7 +10,7 @@ const states = stateNames.split("\n")
 
 <template>
     <div>
-        <h1>Banks</h1>
+        <h1>Bank Info Panel</h1>
         <form>
             <label>Bank Name
                 <input type="search" placeholder="Enter a bank name">
@@ -26,8 +27,8 @@ const states = stateNames.split("\n")
                 <input id="search-end-date" type="date" min="2026-01-01">
             </label>
         </form>
-
     </div>
+    <BankInfoResults></BankInfoResults>
 </template>
 
 <style scoped>
